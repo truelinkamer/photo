@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UAE ID and visa photo maker</title>
+<style>
+:root{--bg:#f4f5f6;--card:#fff;--ink:#1d2329;--mut:#5d6670;--gold:#8a6a30;--line:#d5d9dd;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#15181c;--card:#1f2429;--ink:#eceff2;--mut:#a3acb5;--gold:#d2b072;--line:#363d45;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:920px;margin:auto;padding:16px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));align-items:start}
+header{grid-column:1/-1;border-bottom:3px solid var(--gold)}
+h1{margin:0;font-size:24px}h2{font-size:16px;margin:0 0 8px}p{margin:4px 0 10px;color:var(--mut)}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px}
+label{display:block;margin:8px 0}
+select,input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:6px}
+input[type=range],input[type=file],select{width:100%}
+input[type=number]{width:80px}
+input[type=checkbox]{margin-right:6px}
+button{cursor:pointer;border-color:var(--gold);margin:4px 4px 0 0}
+#stage{position:relative;max-width:340px;margin:auto;touch-action:none;cursor:move;border:1px solid var(--line)}
+canvas{display:block;width:100%;background:#fff}
+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:#b07d18;fill:none;stroke-width:1;stroke-dasharray:5 4}
+svg *{vector-effect:non-scaling-stroke}
+#msg{white-space:pre-line}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>UAE ID and visa photo maker</h1>
+<p>For Emirates ID, entry permit and residence applications. Your photo stays on this device. This is not an official ICP or GDRFA tool.</p>
+</header>
+
+<section>
+<h2>Photo</h2>
+<input type="file" id="file" accept="image/*" aria-label="Choose photo">
+<label>Format
+<select id="preset">
+<option value="35,40,0,15000">ICP: Emirates ID and visa, 35 × 40 mm</option>
+<option value="43,55,200,600">GDRFA Dubai: entry permit and renewal, 43 × 55 mm</option>
+<option value="35,45,0,1000">Passport style, 35 × 45 mm</option>
+</select></label>
+<label>Width mm <input type="number" id="wmm"> Height mm <input type="number" id="hmm"></label>
+<label>Min KB <input type="number" id="minkb"> Max KB <input type="number" id="maxkb"></label>
+<p>Portal limits change. Use the numbers shown on your upload screen.</p>
+<div id="stage">
+<canvas id="c"></canvas>
+<svg viewBox="0 0 100 100" preserveAspectRatio="none">
+<path d="M15 10H85M15 85H85M50 0V100"/><ellipse cx="50" cy="47.5" rx="28" ry="37.5"/>
+</svg>
+</div>
+<button id="auto">Auto convert again</button>
+<p>The photo is positioned automatically. To correct it, drag it. Put the top of the head on the upper line and the chin on the lower line.</p>
+</section>
+
+<section>
+<h2>Adjust</h2>
+<label>Zoom<input type="range" id="zoom" min="0.2" max="10" step="0.01" value="1"></label>
+<label>Straighten<input type="range" id="rot" min="-15" max="15" step="0.1" value="0"></label>
+<label>Brightness<input type="range" id="bri" min="80" max="120" value="100"></label>
+<label>Contrast<input type="range" id="con" min="80" max="120" value="100"></label>
+<label><input type="checkbox" id="white">Replace background with white</label>
+<h2>Check before you submit</h2>
+<div id="list"></div>
+<button id="save">Download JPG</button><button id="sheet">Download 4 × 6 in print sheet</button>
+<p id="msg" role="status">Choose a photo to start.</p>
+</section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/selfie_segmentation.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js"></script>
+<script>
+const $=id=>document.getElementById(id), c=$('c'), x=c.getContext('2d'), DPI=600;
+let img=null, cut=null, seg=null, det=null, face=null, ox=0, oy=0, drag=null;
+const say=t=>$('msg').textContent=t;
+const px=mm=>Math.round(mm/25.4*DPI);
+
+['Taken within the last 6 months','Looking straight at the camera, head not tilted',
+'Neutral expression, mouth closed','Eyes open, no hair or frames covering them',
+'No tinted lenses or glare','No hat or cap (religious head cover is fine, face fully visible)',
+'No shadows, flash glare or red eye','Alone in the photo, no toys or chair backs',
+'Sharp, natural skin colour'].forEach(t=>{
+  const l=document.createElement('label'), i=document.createElement('input');
+  i.type='checkbox'; l.append(i,t); $('list').append(l);
+});
+
+function preset(){
+  [$('wmm').value,$('hmm').value,$('minkb').value,$('maxkb').value]=$('preset').value.split(',');
+  resize();
+}
+function resize(){
+  const w=+$('wmm').value, h=+$('hmm').value;
+  if(w<20||h<20||w>100||h>100) return;
+  c.width=px(w); c.height=px(h); fit(); draw();
+}
+function draw(){
+  x.filter='none'; x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height);
+  if(!img) return;
+  const src=$('white').checked&&cut?cut:img;
+  const s=Math.max(c.width/img.width,c.height/img.height)*$('zoom').value;
+  x.save();
+  x.translate(c.width*(.5+ox),c.height*(.5+oy));
+  x.rotate($('rot').value*Math.PI/180);
+  x.filter=`brightness(${$('bri').value}%) contrast(${$('con').value}%)`;
+  x.imageSmoothingQuality='high';
+  x.drawImage(src,-img.width*s/2,-img.height*s/2,img.width*s,img.height*s);
+  x.restore();
+}
+
+$('file').onchange=e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const i=new Image();
+  i.onload=()=>{
+    const k=Math.min(1,2400/Math.max(i.width,i.height));
+    img=document.createElement('canvas');
+    img.width=i.width*k; img.height=i.height*k;
+    img.getContext('2d').drawImage(i,0,0,img.width,img.height);
+    URL.revokeObjectURL(i.src);
+    cut=null; face=null; ox=oy=0; $('zoom').value=1; $('rot').value=0; $('white').checked=true;
+    $('list').querySelectorAll('input').forEach(b=>b.checked=false);
+    draw(); auto(Math.min(i.width,i.height)<900);
+  };
+  i.onerror=()=>say('This file could not be opened. Use a JPG or PNG.');
+  i.src=URL.createObjectURL(f);
+};
+
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/';
+async function load(Model,folder,options){
+  const m=new Model({locateFile:f=>CDN+folder+'/'+f});
+  m.setOptions(options); await m.initialize(); return m;
+}
+async function cutout(){
+  const source=img;
+  seg=seg||await load(SelfieSegmentation,'selfie_segmentation@0.1.1675465747',{modelSelection:0});
+  seg.onResults(r=>{
+    if(source!==img) return;
+    cut=document.createElement('canvas');
+    cut.width=img.width; cut.height=img.height;
+    const g=cut.getContext('2d');
+    g.filter='blur(1px)';
+    g.drawImage(r.segmentationMask,0,0,cut.width,cut.height);
+    g.filter='none'; g.globalCompositeOperation='source-in';
+    g.drawImage(img,0,0);
+  });
+  await seg.send({image:source});
+}
+// top of hair: first solid row of the cut-out above the face
+function crown(box){
+  const g=cut.getContext('2d'), left=Math.max(0,Math.round(box.x-box.w/2));
+  const w=Math.max(1,Math.min(cut.width-left,Math.round(box.w)));
+  const h=Math.max(1,Math.min(cut.height,Math.round(box.y)));
+  const d=g.getImageData(left,0,w,h).data;
+  for(let i=3;i<d.length;i+=4) if(d[i]>128) return Math.floor((i>>2)/w);
+  return box.y-box.h*.8;
+}
+// place crown at 10% and chin at 85% of the height, eyes level and centred
+function fit(){
+  if(!img||!face) return;
+  const t=-face.angle, turn=(X,Y)=>{
+    const dx=X-img.width/2, dy=Y-img.height/2;
+    return [dx*Math.cos(t)-dy*Math.sin(t), dx*Math.sin(t)+dy*Math.cos(t)];
+  };
+  const eyes=turn(face.ex,face.ey), top=turn(face.ex,face.top)[1], chin=turn(face.ex,face.chin)[1];
+  const s=.75*c.height/(chin-top);
+  $('zoom').value=s/Math.max(c.width/img.width,c.height/img.height);
+  $('rot').value=t*180/Math.PI;
+  ox=-s*eyes[0]/c.width;
+  oy=-.025-s*(top+chin)/2/c.height;
+}
+async function auto(small){
+  if(!img) return say('Choose a photo first.');
+  const source=img; let found=[];
+  say('Converting…');
+  try{
+    if(!cut) await cutout();
+    det=det||await load(FaceDetection,'face_detection@0.4.1646425229',{model:'short',minDetectionConfidence:.5});
+    det.onResults(r=>found=r.detections);
+    await det.send({image:source});
+    if(!found.length){det.setOptions({model:'full'}); await det.send({image:source}); det.setOptions({model:'short'})}
+  }catch(err){
+    seg=det=null; $('white').checked=!!cut; draw();
+    return say('Automatic tools did not load. Check your connection, or position the photo by hand.');
+  }
+  if(source!==img) return;
+  if(!found.length){face=null; draw(); return say('No face found. Position by hand or choose a front-facing photo.')}
+  const d=found[0], b=d.boundingBox, W=img.width, H=img.height;
+  const [r,l]=d.landmarks, box={x:b.xCenter*W, y:(b.yCenter-b.height/2)*H, w:b.width*W, h:b.height*H};
+  face={angle:Math.atan2((l.y-r.y)*H,(l.x-r.x)*W), ex:(l.x+r.x)/2*W, ey:(l.y+r.y)/2*H,
+        top:crown(box), chin:box.y+box.h};
+  fit(); draw();
+  say('Converted. Check the guide lines and hair edges, tick the checklist, then download.'
+    +(found.length>1?'\nMore than one face found. Use a photo of one person.':'')
+    +(small?'\nThe original is small and may look blurred.':''));
+}
+
+const blobAt=(cv,q)=>new Promise(r=>cv.toBlob(r,'image/jpeg',q));
+async function withDpi(blob){
+  const b=new Uint8Array(await blob.arrayBuffer());
+  if(b[3]===0xE0){b[13]=1;b[14]=b[16]=DPI>>8;b[15]=b[17]=DPI&255}
+  return new Blob([b],{type:'image/jpeg'});
+}
+function download(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function ready(){
+  if(!img){say('Choose a photo first.');return false}
+  if([...$('list').querySelectorAll('input')].some(b=>!b.checked)){say('Tick every item in the checklist first.');return false}
+  return true;
+}
+
+$('save').onclick=async()=>{
+  if(!ready()) return;
+  const max=$('maxkb').value*1024, min=$('minkb').value*1024;
+  let q=1, b=await blobAt(c,q);
+  while(b.size>max&&q>.4){q-=.03; b=await blobAt(c,q)}
+  if(b.size>max) return say('Cannot fit under the maximum KB. Raise the limit or reduce the size.');
+  download(await withDpi(b),'uae-photo.jpg');
+  say(`Saved ${c.width} × ${c.height} px, ${Math.round(b.size/1024)} KB.`+(b.size<min?'\nThis is below the minimum KB. Try a sharper original photo.':''));
+};
+
+$('sheet').onclick=async()=>{
+  if(!ready()) return;
+  const s=document.createElement('canvas'); s.width=6*DPI; s.height=4*DPI;
+  const g=s.getContext('2d'), gap=60;
+  const cols=Math.floor((s.width-gap)/(c.width+gap)), rows=Math.floor((s.height-gap)/(c.height+gap));
+  g.fillStyle='#fff'; g.fillRect(0,0,s.width,s.height); g.strokeStyle='#bbb';
+  for(let r=0;r<rows;r++) for(let k=0;k<cols;k++){
+    const X=gap+k*(c.width+gap), Y=gap+r*(c.height+gap);
+    g.drawImage(c,X,Y); g.strokeRect(X,Y,c.width,c.height);
+  }
+  download(await withDpi(await blobAt(s,.95)),'uae-photo-sheet.jpg');
+  say(`Saved ${cols*rows} photos. Print at 100% on 4 × 6 in photo paper.`);
+};
+
+$('preset').onchange=preset;
+$('wmm').onchange=$('hmm').onchange=resize;
+['zoom','rot','bri','con'].forEach(id=>$(id).oninput=draw);
+$('white').onchange=draw;
+$('auto').onclick=()=>{$('white').checked=true;auto()};
+const st=$('stage');
+st.onpointerdown=e=>{drag=[e.clientX,e.clientY];st.setPointerCapture(e.pointerId)};
+st.onpointerup=st.onpointercancel=()=>drag=null;
+st.onpointermove=e=>{
+  if(!drag) return;
+  ox+=(e.clientX-drag[0])/st.clientWidth; oy+=(e.clientY-drag[1])/st.clientHeight;
+  drag=[e.clientX,e.clientY]; draw();
+};
+preset();
+</script>
+</body>
+</html>
