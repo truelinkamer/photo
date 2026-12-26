@@ -288,6 +288,18 @@ addEventListener('drop',e=>{
   $('file').value='';
 });
 preset();
+// Office-only access. Paste your Supabase function address between the quotes.
+const CHECK_URL='';
+if(CHECK_URL){
+  const page=document.querySelector('main'), note=document.createElement('p');
+  note.style.cssText='text-align:center;padding:40px 16px';
+  note.textContent='Checking access…';
+  page.style.display='none'; document.body.append(note);
+  fetch(CHECK_URL).then(r=>r.json()).then(r=>{
+    if(r.allowed){page.style.display=''; note.remove()}
+    else note.textContent='Access denied. Ask the admin to allow this IP address: '+r.ip;
+  }).catch(()=>note.textContent='Could not check access. Check the connection and reload.');
+}
 </script>
 </body>
 </html>
