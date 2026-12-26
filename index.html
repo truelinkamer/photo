@@ -82,6 +82,7 @@ footer{grid-column:1/-1;text-align:center;color:var(--mut);font-size:13px}
 <p>Drag the photo to move it.</p>
 <label>Zoom<input type="range" id="zoom" min="0.2" max="10" step="0.01" value="1"></label>
 <label>Straighten<input type="range" id="rot" min="-15" max="15" step="0.1" value="0"></label>
+<label><input type="checkbox" id="sharp" checked>Sharpen slightly</label>
 <label><input type="checkbox" id="white">White background</label>
 <button id="auto">Auto convert again</button>
 </details>
@@ -106,6 +107,14 @@ function resize(){
   if(w<20||h<20||w>100||h>100) return;
   c.width=px(w); c.height=px(h); fit(); draw();
 }
+// light edge sharpening for clarity; colours, shapes and features are not altered
+function sharpen(){
+  if(!img||drag||!$('sharp').checked) return;
+  const w=c.width, h=c.height, out=x.getImageData(0,0,w,h), o=out.data, src=o.slice(), row=w*4;
+  for(let y=1;y<h-1;y++) for(let i=y*row+4;i<(y+1)*row-4;i+=4) for(let k=i;k<i+3;k++)
+    o[k]=src[k]+.45*(src[k]-(src[k-4]+src[k+4]+src[k-row]+src[k+row])/4);
+  x.putImageData(out,0,0);
+}
 function draw(){
   x.filter='none'; x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height);
   if(!img) return;
@@ -117,13 +126,14 @@ function draw(){
   x.imageSmoothingQuality='high';
   x.drawImage(src,-img.width*s/2,-img.height*s/2,img.width*s,img.height*s);
   x.restore();
+  sharpen();
 }
 
 $('file').onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
   const i=new Image();
   i.onload=()=>{
-    const k=Math.min(1,2400/Math.max(i.width,i.height));
+    const k=Math.min(1,4000/Math.max(i.width,i.height));
     img=document.createElement('canvas');
     img.width=i.width*k; img.height=i.height*k;
     img.getContext('2d').drawImage(i,0,0,img.width,img.height);
@@ -302,11 +312,11 @@ $('sheet').onclick=async()=>{
 $('preset').onchange=preset;
 $('wmm').onchange=$('hmm').onchange=resize;
 ['zoom','rot'].forEach(id=>$(id).oninput=()=>{draw(); if(img&&!working) downloads(true)});
-$('white').onchange=draw;
+$('white').onchange=$('sharp').onchange=draw;
 $('auto').onclick=()=>{$('white').checked=true;auto()};
 const st=$('stage');
 st.onpointerdown=e=>{drag=[e.clientX,e.clientY];st.setPointerCapture(e.pointerId)};
-st.onpointerup=st.onpointercancel=()=>{drag=null; if(img&&!working) downloads(true)};
+st.onpointerup=st.onpointercancel=()=>{drag=null; draw(); if(img&&!working) downloads(true)};
 st.onpointermove=e=>{
   if(!drag) return;
   ox+=(e.clientX-drag[0])/st.clientWidth; oy+=(e.clientY-drag[1])/st.clientHeight;
