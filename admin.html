@@ -56,11 +56,16 @@ li button{width:auto;margin:0;background:#c23333;color:#fff;border:0}
 <button id="ain">Sign in</button>
 </div>
 <div id="apanel" hidden>
+<p><a href="index.html">Open photo app</a></p>
+<label><input type="checkbox" id="all" style="width:auto;margin-right:8px">Allow all IP addresses (any PC can use the app)</label>
 <input id="aip" placeholder="IP address" aria-label="IP address">
 <input id="anote" placeholder="Note, for example: front desk" aria-label="Note">
 <button id="amine">Use my current IP</button>
 <button id="aadd">Add IP address</button>
 <ul id="alist"></ul>
+<h3>Visit log (UAE time, latest 200)</h3>
+<button id="refresh">Refresh log</button>
+<div style="overflow:auto;max-height:360px"><table style="width:100%;font-size:13px;text-align:left"><thead><tr><th>Date and time</th><th>IP address</th><th>Result</th><th>Device</th></tr></thead><tbody id="log"></tbody></table></div>
 <button id="aout">Sign out</button>
 </div>
 <p id="amsg" role="status"></p>
@@ -78,7 +83,29 @@ function show(signedIn){
   $('alogin').hidden=signedIn; $('apanel').hidden=!signedIn;
   if(signedIn) load();
 }
+async function loadLog(){
+  const {data,error}=await db.from('access_log').select().order('at',{ascending:false}).limit(200);
+  if(error) return say(error.message);
+  $('log').replaceChildren(...data.map(v=>{
+    const tr=document.createElement('tr');
+    const d=v.device||'';
+    const device=/iPhone|iPad/.test(d)?'iPhone/iPad':/Android/.test(d)?'Android':/Windows/.test(d)?'Windows PC':/Mac/.test(d)?'Mac':'Other';
+    for(const text of [new Date(v.at).toLocaleString('en-GB',{timeZone:'Asia/Dubai'}),v.ip,v.reason,device]){
+      const td=document.createElement('td'); td.textContent=text; tr.append(td);
+    }
+    return tr;
+  }));
+}
+$('refresh').onclick=loadLog;
+$('all').onchange=async()=>{
+  const on=$('all').checked;
+  const {data,error}=await db.from('settings').update({allow_all:on}).eq('id',1).select();
+  if(error||!data.length){$('all').checked=!on; return say(error?error.message:'Could not save. Run setup.sql.')}
+  say(on?'All IP addresses are now allowed.':'Only listed IP addresses are allowed.');
+};
 async function load(){
+  loadLog();
+  db.from('settings').select().eq('id',1).maybeSingle().then(r=>$('all').checked=!!r.data?.allow_all);
   const {data,error}=await db.from('allowed_ips').select().order('ip');
   if(error) return say(error.message);
   $('alist').replaceChildren(...data.map(row=>{
@@ -99,7 +126,7 @@ $('ain').onclick=async()=>{
 };
 $('aout').onclick=async()=>{await db.auth.signOut(); $('alist').replaceChildren(); say(''); show(false)};
 $('amine').onclick=async()=>{
-  try{$('aip').value=(await (await fetch(URL_+'/functions/v1/check-ip')).json()).ip}
+  try{$('aip').value=(await (await fetch(URL_+'/functions/v1/check-ip?peek=1')).json()).ip}
   catch(e){say('Could not get the IP. Check that the check-ip function is deployed.')}
 };
 $('aadd').onclick=async()=>{

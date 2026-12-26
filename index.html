@@ -83,6 +83,7 @@ footer{grid-column:1/-1;text-align:center;color:var(--mut);font-size:13px}
 <footer>Photos stay on your device and are not uploaded. Face and features are not retouched.</footer>
 </main>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js"></script>
 <script>
 const $=id=>document.getElementById(id), c=$('c'), x=c.getContext('2d'), DPI=600;
@@ -296,10 +297,19 @@ if(CHECK_URL){
   note.style.cssText='text-align:center;padding:40px 16px';
   note.textContent='Checking access…';
   page.style.display='none'; document.body.append(note);
-  fetch(CHECK_URL).then(r=>r.json()).then(r=>{
-    if(r.allowed){page.style.display=''; note.remove()}
-    else note.textContent='Access denied. Ask the admin to allow this IP address: '+r.ip;
-  }).catch(()=>note.textContent='Could not check access. Check the connection and reload.');
+  (async()=>{
+    const headers={};
+    try{ // a signed-in admin is allowed from any IP
+      const db=supabase.createClient('https://tqnokttkmbtpkzpaaxvk.supabase.co','sb_publishable_JkpAMg8bEZfxE68EVtFVFw_Wnzk2lWu');
+      const {data}=await db.auth.getSession();
+      if(data.session) headers.authorization='Bearer '+data.session.access_token;
+    }catch(e){}
+    const r=await (await fetch(CHECK_URL,{headers})).json();
+    if(r.allowed){page.style.display=''; note.remove(); return}
+    note.textContent='Access denied. Ask the admin to allow this IP address: '+r.ip+' ';
+    const link=document.createElement('a'); link.href='admin.html'; link.textContent='Admin sign in';
+    note.append(document.createElement('br'),link);
+  })().catch(()=>note.textContent='Could not check access. Check the connection and reload.');
 }
 </script>
 </body>
