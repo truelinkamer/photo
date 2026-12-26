@@ -55,7 +55,7 @@ footer{grid-column:1/-1;text-align:center;color:var(--mut);font-size:13px}
 </select>
 <h2 style="margin-top:18px">2. Upload the photo</h2>
 <input type="file" id="file" accept="image/*" aria-label="Choose photo">
-<p id="msg" role="status">Upload a photo. It converts automatically.</p>
+<p id="msg" role="status">Choose a photo or drag it onto the page. It converts automatically.</p>
 <details><summary>Size settings</summary>
 <label>Width mm <input type="number" id="wmm"> Height mm <input type="number" id="hmm"></label>
 <label>Min KB <input type="number" id="minkb"> Max KB <input type="number" id="maxkb"></label>
@@ -68,7 +68,7 @@ footer{grid-column:1/-1;text-align:center;color:var(--mut);font-size:13px}
 <h2>3. Check and download</h2>
 <div id="stage">
 <canvas id="c"></canvas>
-<svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M15 10H85M15 85H85M50 0V100"/><ellipse cx="50" cy="47.5" rx="28" ry="37.5"/></svg>
+<svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M15 10H85M15 80H85M50 0V100"/><ellipse cx="50" cy="45" rx="27" ry="35"/></svg>
 </div>
 <button id="save">Download photo (JPG)</button>
 <button id="sheet">Download print sheet (4 × 6 in)</button>
@@ -83,11 +83,10 @@ footer{grid-column:1/-1;text-align:center;color:var(--mut);font-size:13px}
 <footer>Photos stay on your device and are not uploaded. Face and features are not retouched.</footer>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/selfie_segmentation.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js"></script>
 <script>
 const $=id=>document.getElementById(id), c=$('c'), x=c.getContext('2d'), DPI=600;
-let img=null, cut=null, seg=null, det=null, face=null, ox=0, oy=0, drag=null;
+let img=null, cut=null, seg=null, det=null, face=null, usedBackup=false, ox=0, oy=0, drag=null;
 const say=t=>$('msg').textContent=t;
 const px=mm=>Math.round(mm/25.4*DPI);
 
@@ -122,7 +121,7 @@ $('file').onchange=e=>{
     img.width=i.width*k; img.height=i.height*k;
     img.getContext('2d').drawImage(i,0,0,img.width,img.height);
     URL.revokeObjectURL(i.src);
-    cut=null; face=null; ox=oy=0; $('zoom').value=1; $('rot').value=0; $('white').checked=true;
+    cut=null; usedBackup=false; face=null; ox=oy=0; $('zoom').value=1; $('rot').value=0; $('white').checked=true;
     draw(); auto(Math.min(i.width,i.height)<900);
   };
   i.onerror=()=>say('This file could not be opened. Use a JPG or PNG.');
@@ -134,19 +133,46 @@ async function load(Model,folder,options){
   const m=new Model({locateFile:f=>CDN+folder+'/'+f});
   m.setOptions(options); await m.initialize(); return m;
 }
+// hair-aware segmentation: mask 0 is the background, everything else is the person
+async function basicCutout(){
+  const source=img, V=CDN+'tasks-vision@0.10.14';
+  if(!seg){
+    const {FilesetResolver,ImageSegmenter}=await import(V+'/vision_bundle.mjs');
+    seg=await ImageSegmenter.createFromOptions(await FilesetResolver.forVisionTasks(V+'/wasm'),{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite'},
+      runningMode:'IMAGE', outputConfidenceMasks:true, outputCategoryMask:false});
+  }
+  const res=seg.segment(source), m=res.confidenceMasks[0], bg=m.getAsFloat32Array();
+  const mask=document.createElement('canvas'); mask.width=m.width; mask.height=m.height;
+  const data=new ImageData(m.width,m.height);
+  // generous threshold so loose strands are kept
+  for(let k=0;k<bg.length;k++) data.data[k*4+3]=Math.max(0,Math.min(1,(.95-bg[k])/.6))*255;
+  mask.getContext('2d').putImageData(data,0,0);
+  res.close();
+  if(source!==img) return;
+  cut=document.createElement('canvas'); cut.width=source.width; cut.height=source.height;
+  const g=cut.getContext('2d');
+  g.drawImage(mask,0,0,cut.width,cut.height);
+  g.globalCompositeOperation='source-in';
+  g.drawImage(source,0,0);
+}
+// high-resolution matting; only transparency changes, the person's pixels are kept
 async function cutout(){
   const source=img;
-  seg=seg||await load(SelfieSegmentation,'selfie_segmentation@0.1.1675465747',{modelSelection:0});
-  seg.onResults(r=>{
+  try{
+    say('Removing background. The first time can take a minute…');
+    const {removeBackground}=await import(CDN.replace('@mediapipe/','@imgly/background-removal@1.5.5/+esm'));
+    const input=await new Promise(r=>source.toBlob(r,'image/png'));
+    const output=await removeBackground(input,{model:'isnet_fp16'});
+    const bitmap=await createImageBitmap(output);
     if(source!==img) return;
-    cut=document.createElement('canvas');
-    cut.width=img.width; cut.height=img.height;
-    const g=cut.getContext('2d');
-    g.drawImage(r.segmentationMask,0,0,cut.width,cut.height);
-    g.globalCompositeOperation='source-in';
-    g.drawImage(img,0,0);
-  });
-  await seg.send({image:source});
+    cut=document.createElement('canvas'); cut.width=source.width; cut.height=source.height;
+    cut.getContext('2d').drawImage(bitmap,0,0,cut.width,cut.height);
+  }catch(err){
+    console.warn('Using backup background removal',err);
+    usedBackup=true;
+    await basicCutout();
+  }
 }
 // top of hair: first solid row of the cut-out above the face
 function crown(box){
@@ -157,7 +183,7 @@ function crown(box){
   for(let i=3;i<d.length;i+=4) if(d[i]>128) return Math.floor((i>>2)/w);
   return box.y-box.h*.8;
 }
-// place crown at 10% and chin at 85% of the height, eyes level and centred
+// place crown at 10% and chin at 80% of the height, eyes level and centred
 function fit(){
   if(!img||!face) return;
   const t=-face.angle, turn=(X,Y)=>{
@@ -165,11 +191,11 @@ function fit(){
     return [dx*Math.cos(t)-dy*Math.sin(t), dx*Math.sin(t)+dy*Math.cos(t)];
   };
   const eyes=turn(face.ex,face.ey), top=turn(face.ex,face.top)[1], chin=turn(face.ex,face.chin)[1];
-  const s=.75*c.height/(chin-top);
+  const s=.70*c.height/(chin-top);
   $('zoom').value=s/Math.max(c.width/img.width,c.height/img.height);
   $('rot').value=t*180/Math.PI;
   ox=-s*eyes[0]/c.width;
-  oy=-.025-s*(top+chin)/2/c.height;
+  oy=-.05-s*(top+chin)/2/c.height;
 }
 async function auto(small){
   if(!img) return say('Choose a photo first.');
@@ -194,6 +220,7 @@ async function auto(small){
   fit(); draw();
   say('Converted. Check the guide lines and hair edges, then download.'
     +(found.length>1?'\nMore than one face found. Use a photo of one person.':'')
+    +(usedBackup?'\nBackup background remover used. Check the edges closely.':'')
     +(small?'\nThe original is small and may look blurred.':''));
 }
 
@@ -250,6 +277,16 @@ st.onpointermove=e=>{
   ox+=(e.clientX-drag[0])/st.clientWidth; oy+=(e.clientY-drag[1])/st.clientHeight;
   drag=[e.clientX,e.clientY]; draw();
 };
+// drop a photo anywhere on the page
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{
+  e.preventDefault();
+  const f=e.dataTransfer.files[0];
+  if(!f) return;
+  if(!f.type.startsWith('image/')) return say('Drop an image file, such as JPG or PNG.');
+  $('file').onchange({target:{files:[f]}});
+  $('file').value='';
+});
 preset();
 </script>
 </body>
